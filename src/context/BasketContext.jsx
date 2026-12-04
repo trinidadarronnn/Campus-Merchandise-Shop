@@ -1,4 +1,9 @@
-import { createContext, useContext, useState } from "react";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
+
+// Keep basket and orders together so checkout is saved as one snapshot.
+const STORAGE_KEY = "@campus-merch/basket-and-orders";
 
 const BasketContext = createContext();
 
@@ -6,6 +11,63 @@ export function BasketProvider({ children }) {
   const [basketItems, setBasketItems] = useState([]);
   const [orders, setOrders] = useState([]);
   const [notification, setNotification] = useState("");
+
+  const [isLoaded, setIsLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [storageError, setStorageError] = useState("");
+  const saveQueue = useRef(Promise.resolve());
+
+  // Mount: restore saved data before allowing changes or automatic saves.
+  useEffect(() => {
+    if (isLoaded) return;
+    let active = true;
+
+    async function loadData() {
+      setLoadError("");
+      try {
+        const saved = await AsyncStorage.getItem(STORAGE_KEY);
+        const data = saved ? JSON.parse(saved) : { basketItems: [], orders: [] };
+        if (!Array.isArray(data.basketItems) || !Array.isArray(data.orders)) {
+          throw new Error("Invalid saved basket data");
+        }
+        if (active) {
+          setBasketItems(data.basketItems);
+          setOrders(data.orders);
+          setIsLoaded(true);
+        }
+      } catch (error) {
+        if (active) {
+          setLoadError("Unable to load your saved basket and orders.");
+        }
+      }
+    }
+
+    loadData();
+    return () => {
+      active = false;
+    };
+  }, [loadAttempt]);
+
+  // Update: serialize saves so rapid changes finish in the correct order.
+  useEffect(() => {
+    if (!isLoaded) return;
+    let active = true;
+    const snapshot = JSON.stringify({ basketItems, orders });
+    saveQueue.current = saveQueue.current
+      .catch(() => {})
+      .then(() => AsyncStorage.setItem(STORAGE_KEY, snapshot));
+
+    saveQueue.current.then(
+      () => { if (active) setStorageError(""); },
+      () => {
+        if (active) setStorageError("Changes could not be saved. Tap to retry.");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [basketItems, orders, isLoaded, loadAttempt]);
 
   // Add product to basket
   const addToBasket = (product) => {
@@ -87,6 +149,20 @@ export function BasketProvider({ children }) {
     return newOrder;
   };
 
+  if (!isLoaded) {
+    return (
+      <View style={{ flex: 1, justifyContent: "center", alignItems: "center", padding: 20 }}>
+        {loadError ? (
+          <Pressable onPress={() => setLoadAttempt((attempt) => attempt + 1)}>
+            <Text>{loadError} Tap to retry.</Text>
+          </Pressable>
+        ) : (
+          <ActivityIndicator size="large" color="#436443" />
+        )}
+      </View>
+    );
+  }
+
   return (
     <BasketContext.Provider
       value={{
@@ -100,6 +176,11 @@ export function BasketProvider({ children }) {
         checkoutItems,
       }}
     >
+      {storageError ? (
+        <Pressable onPress={() => setLoadAttempt((attempt) => attempt + 1)}>
+          <Text style={{ padding: 12, color: "#a00000" }}>{storageError}</Text>
+        </Pressable>
+      ) : null}
       {children}
     </BasketContext.Provider>
   );
